@@ -38,7 +38,7 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/index.html"]
+    "run_worker_first": ["/", "/index.html", "/robots.txt"]
   },
 
   // ===========================================================================
@@ -47,6 +47,14 @@
   // ===========================================================================
   "vars": {
     "ENVIRONMENT": "production",
+
+    // Isolate-local raw directory cache; ACLs and download signatures are checked per request.
+    "LIST_CACHE_ENABLED": "true",
+    "LIST_CACHE_TTL_SECONDS": "30",
+    // Per-IP, per-isolate admission limits; downloads and WebDAV remain outside these rules.
+    "REQUEST_GUARD_LOGIN_PER_MINUTE": "30",
+    "REQUEST_GUARD_SEARCH_PER_MINUTE": "20",
+    "REQUEST_GUARD_LIST_PER_MINUTE": "120",
 
     // 数据存储格式：
     //   map（默认）- 整对象序列化为单个 JSON 键值，适合 KV/Blob

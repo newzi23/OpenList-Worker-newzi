@@ -1,3 +1,8 @@
+import {
+  directoryListCache,
+  guardDriverWrites,
+  listCacheTtl,
+} from "./list-cache"
 import { resolvePath, getDb, getSettings, saveDb } from "../model/db"
 import { isSafeUrl } from "../../pkg/http"
 import { encodeDownloadPath } from "../../pkg/path"
@@ -143,6 +148,7 @@ function setDriverCache(key: string, driver: StorageDriver): void {
 export interface StorageRequestContext {
   waitUntil?: (promise: Promise<unknown>) => void
   env?: any // ESA/Cloudflare env，用于请求级缓存复用
+  refresh?: boolean // Explicit directory refresh bypasses cache and older in-flight lists.
 }
 
 export interface GetDriverOptions {
@@ -161,9 +167,8 @@ export async function getOrCreateDriver(
   cache.set(key, pending)
   try {
     return await pending
-  } catch (error) {
+  } finally {
     if (cache.get(key) === pending) cache.delete(key)
-    throw error
   }
 }
 
@@ -286,10 +291,10 @@ async function createDriver(
   ) {
     driver = new QuarkDriver(parseAddition(storageConfig))
     await driver.init?.()
-  // 注意：115 / 115Open 统一走 Pan115Driver（115open 目录）。
-  // 旧 drivers/115（Client115）端点写成 /open + /open/ufile/files → /open/open/ufile/files，
-  // 且用 POST+JSON，115 开放平台实际要求 GET+query，会报 "Method POST does not exist"，
-  // 再经错误模板输出为 "[115] API error ()"。该分支已在下方 normDriver.startsWith("115") 处理。
+    // 注意：115 / 115Open 统一走 Pan115Driver（115open 目录）。
+    // 旧 drivers/115（Client115）端点写成 /open + /open/ufile/files → /open/open/ufile/files，
+    // 且用 POST+JSON，115 开放平台实际要求 GET+query，会报 "Method POST does not exist"，
+    // 再经错误模板输出为 "[115] API error ()"。该分支已在下方 normDriver.startsWith("115") 处理。
   } else if (
     normDriver === "cloudreve" ||
     normDriver === "cloudrevev3" ||
@@ -1069,7 +1074,9 @@ async function createDriver(
     driver = new MegaDriver(addition, async (session) => {
       try {
         const db = await getDb()
-        const st = (db.storages || []).find((s: any) => s.id === storageConfig?.id)
+        const st = (db.storages || []).find(
+          (s: any) => s.id === storageConfig?.id,
+        )
         if (!st) return
         const stAddition =
           typeof st.addition === "string"
@@ -1307,8 +1314,8 @@ export async function getDriver(
 ): Promise<StorageDriver> {
   const deferTokenPersistence = Boolean(
     options.deferTokenPersistence &&
-      storageConfig &&
-      typeof storageConfig === "object",
+    storageConfig &&
+    typeof storageConfig === "object",
   )
   if (deferTokenPersistence) deferredTokenPersistence.add(storageConfig)
 
@@ -1317,7 +1324,7 @@ export async function getDriver(
       .toLowerCase()
       .replace(/[^a-z0-9]/g, "")
     if (normDriver === "local") {
-      return createDriver(driverName, storageConfig)
+      return guardDriverWrites(await createDriver(driverName, storageConfig))
     }
 
     if (!storageConfig) {
@@ -1326,14 +1333,18 @@ export async function getDriver(
       )
     }
 
-    const cacheKey = `${storageConfig.id}_${storageConfig.modified}`
+    const cacheKey = JSON.stringify([driverName, storageConfig])
     const cached = driverCache.get(cacheKey)
     if (cached) return cached
 
-    return getOrCreateDriver(driverInitCache, cacheKey, async () => {
+    // Await inside this try so deferred state remains active until async init
+    // callbacks finish. Returning the promise directly runs finally too early.
+    return await getOrCreateDriver(driverInitCache, cacheKey, async () => {
       const ready = driverCache.get(cacheKey)
       if (ready) return ready
-      const driver = await createDriver(driverName, storageConfig)
+      const driver = guardDriverWrites(
+        await createDriver(driverName, storageConfig),
+      )
       setDriverCache(cacheKey, driver)
       return driver
     })
@@ -1449,8 +1460,8 @@ export async function flushPendingDriverState(
 /**
  * fs 读操作的入口。
  *
- * 每次调用都直接回源驱动：既没有结果缓存，也没有跨请求/跨实例的调用合并，
- * 目录与元信息始终反映上游的最新状态。
+ * Only raw driver listings may be cached when the deployment explicitly opts in.
+ * Mount merging, file types and request-specific ACL/signing remain outside the cache.
  */
 export async function listItems(
   virtualPath: string,
@@ -1474,7 +1485,30 @@ async function listItemsResolved(
       const driver = await getDriver(driverName, resolved.storage)
       // Get raw items from driver
       try {
-        items = await driver.list(virtualPath, resolved.physical!)
+        const env = requestContext?.env
+        // Composite drivers resolve other mounts internally; their result identity
+        // depends on additional storage configs and may already include virtual mounts.
+        const normalizedDriver = driverName
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+        const composite =
+          normalizedDriver.includes("alias") ||
+          /^(crypt|chunk|strm)$/.test(normalizedDriver)
+        const ttl = composite ? 0 : listCacheTtl(env)
+        items =
+          ttl > 0
+            ? await directoryListCache.list(
+                directoryListCache.key(
+                  env,
+                  resolved.storage,
+                  virtualPath,
+                  resolved.physical!,
+                ),
+                ttl,
+                () => driver.list(virtualPath, resolved.physical!),
+                Boolean(requestContext?.refresh),
+              )
+            : await driver.list(virtualPath, resolved.physical!)
       } finally {
         await flushPendingDriverState(
           driverName,

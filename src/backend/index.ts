@@ -13,8 +13,10 @@ import { setEnvCtx } from "./internal/model/db"
 import { embyRouter, subsonicRouter } from "./server/emby"
 import { getStoreConfigErrorDetail } from "./internal/model/store/backend"
 import { storageErrorSummary, uiStorageError } from "./server/storage-error"
+import { setupRequestGuard } from "./server/request-guard"
 
 const app = new Hono()
+setupRequestGuard(app)
 
 /**
  * 静态资源 / SPA 壳路径：这些请求不应被存储配置错误拦截，

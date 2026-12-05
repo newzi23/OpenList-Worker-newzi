@@ -310,7 +310,10 @@ fsRouter.post("/list", async (c) => {
   if (!isShare && (!user || user.disabled)) {
     return c.json({ code: 401, message: "Unauthorized", data: null }, 401)
   }
-  const requestContext = getStorageRequestContext(c)
+  const requestContext = {
+    ...getStorageRequestContext(c),
+    refresh: body.refresh === true || body.refresh === "true",
+  }
   const reqPath = getActualPath(user, body.path || "/")
   const page = parseInt(body.page, 10) || 1
   const perPage = parseInt(body.per_page, 10) || 0

@@ -416,6 +416,12 @@ async function main() {
 
 try {
   await main()
+  // This personal deployment is private: static assets bypass the Worker middleware.
+  // Regenerate with every frontend build so deployment headers survive replacing dist.
+  fs.writeFileSync(
+    path.join(DEST, "_headers"),
+    "/*\n  X-Robots-Tag: noindex, nofollow\n",
+  )
 } catch (err) {
   console.error("[fetch-frontend] Failed:", err?.message || err)
   process.exit(1)
