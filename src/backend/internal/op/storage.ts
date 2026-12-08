@@ -1,3 +1,4 @@
+import { ListObservation } from "./list-observation"
 import {
   directoryListCache,
   guardDriverWrites,
@@ -1467,14 +1468,36 @@ export async function listItems(
   virtualPath: string,
   requestContext?: StorageRequestContext,
 ): Promise<{ content: FileItem[]; provider: string; storage?: any }> {
-  const resolved = await resolvePath(virtualPath, requestContext?.env)
-  return listItemsResolved(resolved, virtualPath, requestContext)
+  const observation = [true, "true", "1"].includes(
+    requestContext?.env?.LIST_METRICS_ENABLED,
+  )
+    ? new ListObservation()
+    : undefined
+  let ok = false
+  try {
+    const resolve = () => resolvePath(virtualPath, requestContext?.env)
+    const resolved = observation
+      ? await observation.stage("resolve", resolve)
+      : await resolve()
+    if (observation) observation.driver = resolved.storage?.driver || "Virtual"
+    const result = await listItemsResolved(
+      resolved,
+      virtualPath,
+      requestContext,
+      observation,
+    )
+    ok = true
+    return result
+  } finally {
+    observation?.finish(ok)
+  }
 }
 
 async function listItemsResolved(
   resolved: Awaited<ReturnType<typeof resolvePath>>,
   virtualPath: string,
   requestContext?: StorageRequestContext,
+  observation?: ListObservation,
 ): Promise<{ content: FileItem[]; provider: string; storage?: any }> {
   let items: FileItem[] = []
   let driverName = "Virtual"
@@ -1482,7 +1505,10 @@ async function listItemsResolved(
   if (resolved.storage) {
     driverName = resolved.storage.driver
     try {
-      const driver = await getDriver(driverName, resolved.storage)
+      const initialize = () => getDriver(driverName, resolved.storage)
+      const driver = observation
+        ? await observation.stage("initialize", initialize)
+        : await initialize()
       // Get raw items from driver
       try {
         const env = requestContext?.env
@@ -1495,9 +1521,16 @@ async function listItemsResolved(
           normalizedDriver.includes("alias") ||
           /^(crypt|chunk|strm)$/.test(normalizedDriver)
         const ttl = composite ? 0 : listCacheTtl(env)
-        items =
+        if (observation) {
+          observation.bypass = composite ? "composite" : "disabled"
+          observation.cache.refresh = Boolean(requestContext?.refresh)
+        }
+        const upstream = () => driver.list(virtualPath, resolved.physical!)
+        const load = () =>
+          observation ? observation.stage("upstream", upstream) : upstream()
+        const list = () =>
           ttl > 0
-            ? await directoryListCache.list(
+            ? directoryListCache.list(
                 directoryListCache.key(
                   env,
                   resolved.storage,
@@ -1505,17 +1538,24 @@ async function listItemsResolved(
                   resolved.physical!,
                 ),
                 ttl,
-                () => driver.list(virtualPath, resolved.physical!),
+                load,
                 Boolean(requestContext?.refresh),
+                observation?.cache,
               )
-            : await driver.list(virtualPath, resolved.physical!)
+            : load()
+        items = observation
+          ? await observation.stage("list", list)
+          : await list()
       } finally {
-        await flushPendingDriverState(
-          driverName,
-          resolved.storage,
-          driver,
-          requestContext,
-        )
+        const persist = () =>
+          flushPendingDriverState(
+            driverName,
+            resolved.storage,
+            driver,
+            requestContext,
+          )
+        if (observation) await observation.stage("persist", persist)
+        else await persist()
       }
       if (resolved.storage.status !== "work") {
         resolved.storage.status = "work"

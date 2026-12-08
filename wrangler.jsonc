@@ -49,6 +49,8 @@
     "ENVIRONMENT": "production",
 
     // Isolate-local raw directory cache; ACLs and download signatures are checked per request.
+    // Fixed-schema directory timings/cache outcomes; no paths, tokens or filenames.
+    "LIST_METRICS_ENABLED": "true",
     "LIST_CACHE_ENABLED": "true",
     "LIST_CACHE_TTL_SECONDS": "30",
     // Per-IP, per-isolate admission limits; downloads and WebDAV remain outside these rules.
